@@ -1,4 +1,4 @@
-"""Minimalist one-click UI for scanning BoomViet.exe and executing the click sequence."""
+"""Minimalist one-click UI for scanning BoomViet.exe tabs and running synchronized clicks."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -63,53 +64,60 @@ class _ScanProcessWorker(QThread):
 
 
 class _RunSequenceWorker(QThread):
-    """Executes the click sequence in a background thread."""
+    """Executes the click sequence in parallel across selected BoomViet.exe tabs."""
 
-    step_progress = Signal(int, int, str)  # (step_idx, total, description)
-    run_completed = Signal(int, bool)  # (completed_count, was_cancelled)
+    step_progress = Signal(int, int, str)  # (done_steps, total_steps, description)
+    run_completed = Signal(dict, bool)  # ({hwnd: completed}, was_cancelled)
     run_failed = Signal(str)
 
     def __init__(
         self,
         runner: BackgroundClickRunner,
-        hwnd: int,
+        hwnds: list[int],
         profile: PointProfile,
         delay_ms: int,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._runner = runner
-        self._hwnd = hwnd
+        self._hwnds = list(hwnds)
         self._profile = profile
         self._delay_ms = delay_ms
         self._cancel_event = threading.Event()
+        self._lock = threading.Lock()
+        self._completed_steps = 0
+        self._total_steps = len(self._hwnds) * len(self._profile.points)
 
     def cancel(self) -> None:
         self._cancel_event.set()
 
     def run(self) -> None:
         try:
-            completed = self._runner.run_sequence(
-                hwnd=self._hwnd,
+            results = self._runner.run_sequence_multi(
+                hwnds=self._hwnds,
                 points=self._profile.points,
                 delay_ms=self._delay_ms,
                 cancel_event=self._cancel_event,
                 on_step=self._emit_step,
             )
-            self.run_completed.emit(completed, self._cancel_event.is_set())
+            self.run_completed.emit(results, self._cancel_event.is_set())
         except ActionRunnerError as exc:
             self.run_failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("Unexpected error during click sequence")
             self.run_failed.emit(f"Lỗi không mong muốn: {exc}")
 
-    def _emit_step(self, idx: int, total: int, pt, x: int, y: int) -> None:
+    def _emit_step(self, hwnd: int, idx: int, total: int, pt, x: int, y: int) -> None:
         label = pt.label or f"Điểm #{pt.point_id}"
-        self.step_progress.emit(idx, total, f"[{idx}/{total}] {label} -> ({x}, {y})")
+        with self._lock:
+            self._completed_steps += 1
+            done = self._completed_steps
+        prefix = f"[0x{hwnd:08X}] " if len(self._hwnds) > 1 else ""
+        self.step_progress.emit(done, self._total_steps, f"{prefix}[{idx}/{total}] {label} -> ({x}, {y})")
 
 
 class SimpleRunnerWindow(QMainWindow):
-    """Compact, simple menu: Scan BoomViet.exe -> Auto-select -> Run."""
+    """Compact, simple menu: Scan BoomViet.exe -> Auto-select all tabs -> Run."""
 
     def __init__(
         self,
@@ -124,7 +132,6 @@ class SimpleRunnerWindow(QMainWindow):
         self._runner = runner or BackgroundClickRunner(self._window_manager)
 
         self._matched_windows: list[WindowInfo] = []
-        self._selected_window: Optional[WindowInfo] = None
         self._profile: Optional[PointProfile] = None
 
         self._scan_worker: Optional[_ScanProcessWorker] = None
@@ -132,8 +139,8 @@ class SimpleRunnerWindow(QMainWindow):
         self._editor_window: Optional[MainWindow] = None
 
         self.setWindowTitle("Boom Online — Quick Runner")
-        self.resize(480, 560)
-        self.setMinimumSize(440, 500)
+        self.resize(500, 600)
+        self.setMinimumSize(450, 520)
 
         self._build_ui()
         self._connect_signals()
@@ -149,12 +156,12 @@ class SimpleRunnerWindow(QMainWindow):
         # Title
         title = QLabel("Boom Online Quick Runner")
         title.setStyleSheet("font-size: 18px; font-weight: 700; color: #F8FAFC;")
-        subtitle = QLabel("Quét BoomViet.exe → Tự động chọn → Bấm thực thi")
+        subtitle = QLabel("Quét BoomViet.exe → Tự động chọn (hỗ trợ nhiều tab đồng bộ) → Bấm thực thi")
         subtitle.setObjectName("sectionHint")
         root.addWidget(title)
         root.addWidget(subtitle)
 
-        # Card 1: Target BoomViet.exe scanner
+        # Card 1: Target BoomViet.exe scanner + multi-tab checklist
         scan_card = QFrame()
         scan_card.setObjectName("infoCard")
         scan_layout = QVBoxLayout(scan_card)
@@ -173,12 +180,16 @@ class SimpleRunnerWindow(QMainWindow):
         scan_top.addWidget(self.scan_btn)
         scan_layout.addLayout(scan_top)
 
-        self.window_combo = QComboBox()
-        self.window_combo.setVisible(False)
-        scan_layout.addWidget(self.window_combo)
+        self.tab_list = QListWidget()
+        self.tab_list.setMaximumHeight(110)
+        self.tab_list.setStyleSheet(
+            "QListWidget { background-color: #0F172A; border: 1px solid #1E293B; border-radius: 6px; padding: 4px; }"
+            "QListWidget::item { padding: 4px; color: #E2E8F0; }"
+        )
+        scan_layout.addWidget(self.tab_list)
 
         self._target_detail = QLabel("Chưa chọn cửa sổ.")
-        self._target_detail.setObjectName("detailValue")
+        self._target_detail.setObjectName("sectionHint")
         self._target_detail.setWordWrap(True)
         scan_layout.addWidget(self._target_detail)
 
@@ -260,7 +271,7 @@ class SimpleRunnerWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         self.scan_btn.clicked.connect(self.scan_boomviet)
-        self.window_combo.currentIndexChanged.connect(self._on_combo_changed)
+        self.tab_list.itemChanged.connect(lambda _item: self._update_run_button())
         self.load_profile_btn.clicked.connect(self._on_load_profile_clicked)
         self.editor_btn.clicked.connect(self._open_editor)
         self.run_btn.clicked.connect(self._on_run_clicked)
@@ -268,6 +279,14 @@ class SimpleRunnerWindow(QMainWindow):
 
     def _append_log(self, text: str) -> None:
         self.log_view.appendPlainText(text)
+
+    def _get_checked_windows(self) -> list[WindowInfo]:
+        checked: list[WindowInfo] = []
+        for idx in range(self.tab_list.count()):
+            item = self.tab_list.item(idx)
+            if item.checkState() == Qt.CheckState.Checked and idx < len(self._matched_windows):
+                checked.append(self._matched_windows[idx])
+        return checked
 
     def _load_default_profile(self) -> None:
         default_path = self._config_manager.profiles_dir / _DEFAULT_PROFILE_NAME
@@ -289,26 +308,30 @@ class SimpleRunnerWindow(QMainWindow):
     def _update_profile_label(self) -> None:
         if self._profile is None:
             self._profile_label.setText("Profile: chưa nạp")
-            self.run_btn.setText("BẮT ĐẦU THỰC THI")
         else:
             count = len(self._profile.points)
             self._profile_label.setText(f"{self._profile.name} ({count} bước)")
-            self.run_btn.setText(f"BẮT ĐẦU THỰC THI ({count} bước)")
+        self._update_run_button()
 
     def _update_run_button(self) -> None:
         running = self._run_worker is not None and self._run_worker.isRunning()
-        can_run = (
-            not running
-            and self._selected_window is not None
-            and self._profile is not None
-            and len(self._profile.points) > 0
-        )
+        checked = self._get_checked_windows()
+        has_profile = self._profile is not None and len(self._profile.points) > 0
+        can_run = not running and len(checked) > 0 and has_profile
+
+        if has_profile and self._profile is not None:
+            steps = len(self._profile.points)
+            tab_suffix = f" × {len(checked)} tab" if len(checked) > 1 else ""
+            self.run_btn.setText(f"BẮT ĐẦU THỰC THI ({steps} bước{tab_suffix})")
+        else:
+            self.run_btn.setText("BẮT ĐẦU THỰC THI")
+
         self.run_btn.setEnabled(can_run)
         self.stop_btn.setEnabled(running)
         self.scan_btn.setEnabled(not running)
 
     def scan_boomviet(self) -> None:
-        """Scan all open tabs/windows for BoomViet.exe and auto-select it."""
+        """Scan all open tabs/windows for BoomViet.exe and auto-select them."""
         if self._scan_worker is not None and self._scan_worker.isRunning():
             return
 
@@ -329,27 +352,35 @@ class SimpleRunnerWindow(QMainWindow):
 
     def _on_scan_finished(self, matches: list[WindowInfo]) -> None:
         self._matched_windows = matches
-        self.window_combo.blockSignals(True)
-        self.window_combo.clear()
+        self.tab_list.blockSignals(True)
+        self.tab_list.clear()
 
         if not matches:
-            self._selected_window = None
-            self.window_combo.setVisible(False)
             self._status_badge.setText("✕ Không tìm thấy BoomViet.exe")
             self._status_badge.setStyleSheet("font-weight: 700; color: #F87171;")
             self._target_detail.setText("Hãy mở game BoomViet.exe rồi bấm 'Quét tab BoomViet.exe'.")
             self._append_log("Quét xong: không tìm thấy cửa sổ BoomViet.exe nào đang mở.")
         else:
             for win in matches:
-                self.window_combo.addItem(f"{win.title} [{win.hwnd_hex}]")
-            self.window_combo.setVisible(len(matches) > 1)
-            self.window_combo.setCurrentIndex(0)
-            self._select_window(matches[0])
+                text = (
+                    f"{win.title}  [{win.hwnd_hex}]  "
+                    f"({win.client_size_str} | {win.status_label})"
+                )
+                item = QListWidgetItem(text)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked)
+                self.tab_list.addItem(item)
+
+            self._status_badge.setText(f"✓ Tìm thấy {len(matches)} tab BoomViet.exe")
+            self._status_badge.setStyleSheet("font-weight: 700; color: #4ADE80;")
+            self._target_detail.setText(
+                "Đã tự động tick tất cả tab BoomViet.exe (bỏ tick nếu muốn loại trừ tab)."
+            )
             self._append_log(
-                f"Tìm thấy {len(matches)} cửa sổ BoomViet.exe → Tự động chọn '{matches[0].title}' [{matches[0].hwnd_hex}]."
+                f"Tìm thấy {len(matches)} tab BoomViet.exe → Đã tự động chọn sẵn."
             )
 
-        self.window_combo.blockSignals(False)
+        self.tab_list.blockSignals(False)
         self._update_run_button()
 
     def _on_scan_error(self, message: str) -> None:
@@ -360,21 +391,6 @@ class SimpleRunnerWindow(QMainWindow):
     def _on_scan_done(self) -> None:
         self.scan_btn.setText("Quét tab BoomViet.exe")
         self._update_run_button()
-
-    def _on_combo_changed(self, index: int) -> None:
-        if 0 <= index < len(self._matched_windows):
-            self._select_window(self._matched_windows[index])
-            self._update_run_button()
-
-    def _select_window(self, win: WindowInfo) -> None:
-        self._selected_window = win
-        self._status_badge.setText("✓ Đã tự động chọn BoomViet.exe")
-        self._status_badge.setStyleSheet("font-weight: 700; color: #4ADE80;")
-        self._target_detail.setText(
-            f"{win.title}\n"
-            f"HWND: {win.hwnd_hex} | Client: {win.client_size_str} | "
-            f"Trạng thái: {win.status_label} | PID: {win.pid}"
-        )
 
     def _on_load_profile_clicked(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
@@ -406,22 +422,24 @@ class SimpleRunnerWindow(QMainWindow):
         self._editor_window.activateWindow()
 
     def _on_run_clicked(self) -> None:
-        if self._selected_window is None or self._profile is None:
+        checked = self._get_checked_windows()
+        if not checked or self._profile is None:
             return
         if self._run_worker is not None and self._run_worker.isRunning():
             return
 
-        total = len(self._profile.points)
+        hwnds = [w.hwnd for w in checked]
+        total = len(hwnds) * len(self._profile.points)
         self.progress_bar.setRange(0, total)
         self.progress_bar.setValue(0)
         self._append_log(
-            f"--- Bắt đầu thực thi {total} bước trên {self._selected_window.hwnd_hex} "
+            f"--- Bắt đầu chạy đồng bộ {len(self._profile.points)} bước trên {len(hwnds)} tab "
             f"(delay {self.delay_spin.value()} ms) ---"
         )
 
         self._run_worker = _RunSequenceWorker(
             runner=self._runner,
-            hwnd=self._selected_window.hwnd,
+            hwnds=hwnds,
             profile=self._profile,
             delay_ms=self.delay_spin.value(),
             parent=self,
@@ -438,16 +456,17 @@ class SimpleRunnerWindow(QMainWindow):
             self._run_worker.cancel()
             self._append_log("Đang dừng chuỗi hành động...")
 
-    def _on_step_progress(self, idx: int, total: int, description: str) -> None:
+    def _on_step_progress(self, done: int, total: int, description: str) -> None:
         self.progress_bar.setMaximum(total)
-        self.progress_bar.setValue(idx)
+        self.progress_bar.setValue(done)
         self._append_log(description)
 
-    def _on_run_completed(self, completed: int, was_cancelled: bool) -> None:
+    def _on_run_completed(self, results: dict[int, int], was_cancelled: bool) -> None:
+        summary = ", ".join(f"0x{h:08X}: {c} bước" for h, c in results.items())
         if was_cancelled:
-            self._append_log(f"Đã dừng sau {completed} bước.")
+            self._append_log(f"Đã dừng ({summary}).")
         else:
-            self._append_log(f"✓ Hoàn thành toàn bộ {completed} bước!")
+            self._append_log(f"✓ Hoàn thành đồng bộ ({summary})!")
 
     def _on_run_failed(self, error_message: str) -> None:
         self._append_log(f"✕ Lỗi: {error_message}")

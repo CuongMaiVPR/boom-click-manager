@@ -6,6 +6,7 @@ import ctypes
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from ctypes import wintypes
 from typing import Callable, Optional
 
@@ -33,9 +34,10 @@ class BackgroundClickRunner:
 
     - Uses relative client coordinates only.
     - Routes messages to the deepest visible child window at `(x, y)` if present.
-    - Gives `WM_MOUSEMOVE` a brief settle delay before `WM_LBUTTONDOWN` / `WM_LBUTTONUP`.
-    - Does not alter window focus or move the real OS cursor.
-    - Scales coordinates proportionally if the target window has been resized.
+    - Sends standard `WM_ACTIVATE` + `WM_SETCURSOR` (HTCLIENT) + `WM_MOUSEMOVE` so
+      background windows recognize client-area hover without requiring real mouse hover.
+    - Does not alter OS foreground focus or move the real OS cursor.
+    - Supports synchronized parallel execution across multiple BoomViet.exe tabs.
     """
 
     def __init__(self, window_manager: Optional[WindowManager] = None) -> None:
@@ -79,14 +81,28 @@ class BackgroundClickRunner:
         move_delay_ms: int = 35,
         hold_ms: int = 40,
     ) -> None:
-        """Send WM_MOUSEMOVE + settle delay + WM_LBUTTONDOWN + WM_LBUTTONUP to client (x, y)."""
+        """Send standard Win32 hover + click messages to client coordinate (x, y)."""
         target_hwnd, target_x, target_y = self._resolve_target_hwnd(hwnd, x, y)
         lparam = win32api.MAKELONG(target_x, target_y)
 
+        # Notify window WndProc of active client hover without changing OS focus or real cursor
+        win32gui.PostMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
+        win32gui.PostMessage(
+            target_hwnd,
+            win32con.WM_SETCURSOR,
+            target_hwnd,
+            win32api.MAKELONG(win32con.HTCLIENT, win32con.WM_MOUSEMOVE),
+        )
         win32gui.PostMessage(target_hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
         if move_delay_ms > 0:
             time.sleep(move_delay_ms / 1000.0)
 
+        win32gui.PostMessage(
+            target_hwnd,
+            win32con.WM_SETCURSOR,
+            target_hwnd,
+            win32api.MAKELONG(win32con.HTCLIENT, win32con.WM_LBUTTONDOWN),
+        )
         win32gui.PostMessage(target_hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
         if hold_ms > 0:
             time.sleep(hold_ms / 1000.0)
@@ -104,7 +120,7 @@ class BackgroundClickRunner:
         cancel_event: Optional[threading.Event] = None,
         on_step: Optional[Callable[[int, int, ClickPoint, int, int], None]] = None,
     ) -> int:
-        """Execute all points sequentially against `hwnd`.
+        """Execute all points sequentially against a single `hwnd`.
 
         Returns the number of completed steps.
         """
@@ -179,3 +195,74 @@ class BackgroundClickRunner:
                     elapsed += step_sleep
 
         return completed
+
+    def run_sequence_multi(
+        self,
+        hwnds: list[int],
+        points: list[ClickPoint],
+        *,
+        delay_ms: int = 600,
+        move_delay_ms: int = 35,
+        hold_ms: int = 40,
+        cancel_event: Optional[threading.Event] = None,
+        on_step: Optional[Callable[[int, int, int, ClickPoint, int, int], None]] = None,
+    ) -> dict[int, int]:
+        """Execute `points` in parallel across multiple target window handles.
+
+        Returns a mapping `{hwnd: completed_steps}`.
+        """
+        if not hwnds:
+            raise ActionRunnerError("Chưa chọn cửa sổ BoomViet.exe nào.")
+
+        if len(hwnds) == 1:
+            h = hwnds[0]
+            cb = (
+                (lambda idx, total, pt, x, y: on_step(h, idx, total, pt, x, y))
+                if on_step is not None
+                else None
+            )
+            return {
+                h: self.run_sequence(
+                    hwnd=h,
+                    points=points,
+                    delay_ms=delay_ms,
+                    move_delay_ms=move_delay_ms,
+                    hold_ms=hold_ms,
+                    cancel_event=cancel_event,
+                    on_step=cb,
+                )
+            }
+
+        results: dict[int, int] = {}
+        errors: list[str] = []
+
+        with ThreadPoolExecutor(max_workers=len(hwnds)) as pool:
+            future_map = {}
+            for h in hwnds:
+                cb = (
+                    (lambda idx, total, pt, x, y, _h=h: on_step(_h, idx, total, pt, x, y))
+                    if on_step is not None
+                    else None
+                )
+                fut = pool.submit(
+                    self.run_sequence,
+                    hwnd=h,
+                    points=points,
+                    delay_ms=delay_ms,
+                    move_delay_ms=move_delay_ms,
+                    hold_ms=hold_ms,
+                    cancel_event=cancel_event,
+                    on_step=cb,
+                )
+                future_map[fut] = h
+
+            for fut in as_completed(future_map):
+                h = future_map[fut]
+                try:
+                    results[h] = fut.result()
+                except ActionRunnerError as exc:
+                    errors.append(f"0x{h:08X}: {exc}")
+
+        if errors and not results:
+            raise ActionRunnerError("\n".join(errors))
+        return results

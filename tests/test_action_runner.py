@@ -103,6 +103,20 @@ def test_post_client_click_routes_to_child_window() -> None:
     ):
         runner._post_client_click(42, 120, 80, move_delay_ms=0, hold_ms=0)
 
-    assert mock_post.call_count == 3
-    # Verify all 3 messages (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP) went to child HWND 99
-    assert [call.args[0] for call in mock_post.call_args_list] == [99, 99, 99]
+    # WM_ACTIVATE (parent 42) + WM_SETCURSOR + WM_MOUSEMOVE + WM_SETCURSOR + WM_LBUTTONDOWN + WM_LBUTTONUP (child 99)
+    assert mock_post.call_count == 6
+    assert mock_post.call_args_list[0].args[0] == 42
+    assert [call.args[0] for call in mock_post.call_args_list[1:]] == [99, 99, 99, 99, 99]
+
+
+def test_run_sequence_multi_executes_parallel_tabs() -> None:
+    wm = MagicMock()
+    wm.get_window_info.side_effect = lambda h: _win(h, f"Sặc Nước #{h}", "BoomViet.exe")
+    runner = BackgroundClickRunner(window_manager=wm)
+
+    pts = [ClickPoint(1, 286, 82, 286 / 800, 82 / 600, "Selected", "TẠO PHÒNG")]
+    with patch.object(runner, "_post_client_click") as mock_click:
+        results = runner.run_sequence_multi([10, 20], pts, delay_ms=10, move_delay_ms=0, hold_ms=0)
+
+    assert results == {10: 1, 20: 1}
+    assert mock_click.call_count == 2
