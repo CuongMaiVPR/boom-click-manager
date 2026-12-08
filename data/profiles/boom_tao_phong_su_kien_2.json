@@ -1,0 +1,110 @@
+{
+  "schema_version": "1.0",
+  "name": "boom_tao_phong_su_kien_2",
+  "window_title": "Sặc Nước Online 3.0.5",
+  "capture_mode": "client",
+  "ref_width": 800,
+  "ref_height": 600,
+  "ref_dpi": 96,
+  "points": [
+    {
+      "id": 1,
+      "x": 286,
+      "y": 82,
+      "norm_x": 0.3575,
+      "norm_y": 0.136667,
+      "status": "Selected",
+      "label": "Ảnh 1: TẠO PHÒNG"
+    },
+    {
+      "id": 2,
+      "x": 545,
+      "y": 250,
+      "norm_x": 0.68125,
+      "norm_y": 0.416667,
+      "status": "Selected",
+      "label": "Ảnh 2: ĐẤU TRƯỜNG"
+    },
+    {
+      "id": 3,
+      "x": 340,
+      "y": 478,
+      "norm_x": 0.425,
+      "norm_y": 0.796667,
+      "status": "Selected",
+      "label": "Ảnh 2: XÁC NHẬN tạo phòng"
+    },
+    {
+      "id": 4,
+      "x": 74,
+      "y": 280,
+      "norm_x": 0.0925,
+      "norm_y": 0.466667,
+      "status": "Selected",
+      "label": "Ảnh 3: Ô đầu tiên hàng dưới (thêm Máy)"
+    },
+    {
+      "id": 5,
+      "x": 705,
+      "y": 444,
+      "norm_x": 0.88125,
+      "norm_y": 0.74,
+      "status": "Selected",
+      "label": "Ảnh 3: CHỌN BẢN ĐỒ"
+    },
+    {
+      "id": 6,
+      "x": 639,
+      "y": 468,
+      "norm_x": 0.79875,
+      "norm_y": 0.78,
+      "status": "Selected",
+      "label": "Ảnh 4: Cuộn xuống bản đồ (lần 1)"
+    },
+    {
+      "id": 7,
+      "x": 639,
+      "y": 468,
+      "norm_x": 0.79875,
+      "norm_y": 0.78,
+      "status": "Selected",
+      "label": "Ảnh 4: Cuộn xuống bản đồ (lần 2)"
+    },
+    {
+      "id": 8,
+      "x": 639,
+      "y": 468,
+      "norm_x": 0.79875,
+      "norm_y": 0.78,
+      "status": "Selected",
+      "label": "Ảnh 4: Cuộn xuống bản đồ (lần 3)"
+    },
+    {
+      "id": 9,
+      "x": 450,
+      "y": 352,
+      "norm_x": 0.5625,
+      "norm_y": 0.586667,
+      "status": "Selected",
+      "label": "Ảnh 4: Chọn Sự kiện 2"
+    },
+    {
+      "id": 10,
+      "x": 340,
+      "y": 514,
+      "norm_x": 0.425,
+      "norm_y": 0.856667,
+      "status": "Selected",
+      "label": "Ảnh 4: XÁC NHẬN bản đồ"
+    },
+    {
+      "id": 11,
+      "x": 608,
+      "y": 520,
+      "norm_x": 0.76,
+      "norm_y": 0.866667,
+      "status": "Selected",
+      "label": "Ảnh 5: BẮT ĐẦU"
+    }
+  ]
+}
