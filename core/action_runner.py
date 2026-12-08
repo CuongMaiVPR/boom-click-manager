@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import threading
 import time
+from ctypes import wintypes
 from typing import Callable, Optional
 
 import pywintypes
@@ -18,6 +20,9 @@ from models.point_model import ClickPoint
 
 logger = logging.getLogger(__name__)
 
+# CWP_SKIPINVISIBLE (0x1) | CWP_SKIPDISABLED (0x2) | CWP_SKIPTRANSPARENT (0x4)
+_CWP_FLAGS = 0x0007
+
 
 class ActionRunnerError(RuntimeError):
     """Raised when a click sequence cannot be executed safely."""
@@ -27,22 +32,66 @@ class BackgroundClickRunner:
     """Sends standard Win32 client-area click messages (`PostMessage`) without moving the real mouse.
 
     - Uses relative client coordinates only.
-    - Does not alter window focus.
+    - Routes messages to the deepest visible child window at `(x, y)` if present.
+    - Gives `WM_MOUSEMOVE` a brief settle delay before `WM_LBUTTONDOWN` / `WM_LBUTTONUP`.
+    - Does not alter window focus or move the real OS cursor.
     - Scales coordinates proportionally if the target window has been resized.
     """
 
     def __init__(self, window_manager: Optional[WindowManager] = None) -> None:
         self._window_manager = window_manager or WindowManager()
+        self._user32 = ctypes.windll.user32
 
-    @staticmethod
-    def _post_client_click(hwnd: int, x: int, y: int, hold_ms: int = 40) -> None:
-        """Send WM_MOUSEMOVE + WM_LBUTTONDOWN + WM_LBUTTONUP to client coordinate (x, y)."""
-        lparam = win32api.MAKELONG(int(x), int(y))
-        win32gui.PostMessage(hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
-        win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
+    def _resolve_target_hwnd(self, hwnd: int, x: int, y: int) -> tuple[int, int, int]:
+        """Find the deepest visible child window at client `(x, y)` and map coordinates to it."""
+        current_hwnd = hwnd
+        cur_x, cur_y = int(x), int(y)
+
+        try:
+            for _ in range(5):
+                pt = wintypes.POINT(cur_x, cur_y)
+                child = int(
+                    self._user32.ChildWindowFromPointEx(
+                        wintypes.HWND(current_hwnd),
+                        pt,
+                        wintypes.UINT(_CWP_FLAGS),
+                    )
+                )
+                if not child or child == current_hwnd:
+                    break
+
+                screen_pt = win32gui.ClientToScreen(current_hwnd, (cur_x, cur_y))
+                child_x, child_y = win32gui.ScreenToClient(child, screen_pt)
+                current_hwnd = child
+                cur_x, cur_y = int(child_x), int(child_y)
+        except (OSError, pywintypes.error) as exc:
+            logger.debug("ChildWindowFromPointEx fallback to parent hwnd=%s: %s", hwnd, exc)
+            return (hwnd, int(x), int(y))
+
+        return (current_hwnd, cur_x, cur_y)
+
+    def _post_client_click(
+        self,
+        hwnd: int,
+        x: int,
+        y: int,
+        *,
+        move_delay_ms: int = 35,
+        hold_ms: int = 40,
+    ) -> None:
+        """Send WM_MOUSEMOVE + settle delay + WM_LBUTTONDOWN + WM_LBUTTONUP to client (x, y)."""
+        target_hwnd, target_x, target_y = self._resolve_target_hwnd(hwnd, x, y)
+        lparam = win32api.MAKELONG(target_x, target_y)
+
+        win32gui.PostMessage(target_hwnd, win32con.WM_MOUSEMOVE, 0, lparam)
+        if move_delay_ms > 0:
+            time.sleep(move_delay_ms / 1000.0)
+
+        win32gui.PostMessage(target_hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
         if hold_ms > 0:
             time.sleep(hold_ms / 1000.0)
-        win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lparam)
+
+        win32gui.PostMessage(target_hwnd, win32con.WM_LBUTTONUP, 0, lparam)
 
     def run_sequence(
         self,
@@ -50,6 +99,7 @@ class BackgroundClickRunner:
         points: list[ClickPoint],
         *,
         delay_ms: int = 600,
+        move_delay_ms: int = 35,
         hold_ms: int = 40,
         cancel_event: Optional[threading.Event] = None,
         on_step: Optional[Callable[[int, int, ClickPoint, int, int], None]] = None,
@@ -96,7 +146,13 @@ class BackgroundClickRunner:
                 on_step(idx, total, pt, target_x, target_y)
 
             try:
-                self._post_client_click(hwnd, target_x, target_y, hold_ms=hold_ms)
+                self._post_client_click(
+                    hwnd,
+                    target_x,
+                    target_y,
+                    move_delay_ms=move_delay_ms,
+                    hold_ms=hold_ms,
+                )
             except pywintypes.error as exc:
                 logger.exception("PostMessage failed at step %d", idx)
                 raise ActionRunnerError(f"Gửi click thất bại ở bước {idx}: {exc}") from exc

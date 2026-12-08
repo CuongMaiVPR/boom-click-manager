@@ -91,3 +91,18 @@ def test_runner_respects_cancel_event() -> None:
 
     assert completed == 0
     mock_click.assert_not_called()
+
+
+def test_post_client_click_routes_to_child_window() -> None:
+    wm = MagicMock()
+    runner = BackgroundClickRunner(window_manager=wm)
+
+    with (
+        patch.object(runner, "_resolve_target_hwnd", return_value=(99, 120, 80)),
+        patch("core.action_runner.win32gui.PostMessage") as mock_post,
+    ):
+        runner._post_client_click(42, 120, 80, move_delay_ms=0, hold_ms=0)
+
+    assert mock_post.call_count == 3
+    # Verify all 3 messages (WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP) went to child HWND 99
+    assert [call.args[0] for call in mock_post.call_args_list] == [99, 99, 99]
